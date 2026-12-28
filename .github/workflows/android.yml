@@ -35,7 +35,7 @@ jobs:
         with:
           tag_name: latest
           name: 놀톡 최신 버전 (빌드 ${{ github.run_number }})
-          body: 아래 noltalk.apk를 폰에서 눌러 설치하세요.
+          body_path: android/notes.txt   # 앱 업데이트 알림 창에 보이는 '바뀐 내용' (한 줄에 하나)
           prerelease: false
           make_latest: true
           files: noltalk.apk

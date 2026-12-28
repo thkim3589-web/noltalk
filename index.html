@@ -282,6 +282,13 @@ input{font:inherit}
 .md-btns{display:flex;gap:8px;margin-top:18px}
 .md-btns .btn{padding:13px}
 .btn.danger{background:#e53950}
+.upd-modal{text-align:center}.upd-ic{font-size:40px;line-height:1}.upd-t{display:block;font-size:19px;margin-top:6px}
+.upd-ver{display:inline-block;margin-top:6px;padding:3px 10px;border-radius:99px;background:var(--soft);color:var(--p);font-weight:800;font-size:13px}
+.upd-sub{margin-top:14px;font-size:12.5px;color:var(--sub);text-align:left}
+.upd-notes{margin:6px 0 0;padding:10px 12px 10px 28px;border-radius:12px;background:var(--soft);text-align:left;font-size:14px;line-height:1.6;color:var(--txt)}
+.upd-bar{height:8px;border-radius:99px;background:var(--soft);overflow:hidden;margin-top:14px}.upd-bar i{display:block;height:100%;width:0;background:var(--p);transition:width .3s}
+.upd-state{min-height:18px;margin:8px 0 0;font-size:13px;color:var(--sub)}
+.btn:disabled{opacity:.55}
 .searchbar{position:relative}
 .searchbar .ic{position:absolute;left:24px;top:50%;transform:translateY(-15%);color:var(--sub);pointer-events:none}
 .searchbar input{padding-left:40px}
@@ -618,6 +625,7 @@ input{font:inherit}
   <div id="arCtrl" class="ar-ctrl"></div>
 </div>
 
+<div class="overlay center" id="updModal"><div class="modal upd-modal"><div class="upd-ic">🆕</div><b class="upd-t">새 버전이 나왔어요</b><div class="upd-ver" id="updVer"></div><div class="upd-sub">바뀐 내용</div><ul id="updNotes" class="upd-notes"></ul><div id="updBar" class="upd-bar" style="display:none"><i></i></div><p id="updState" class="upd-state"></p><div class="md-btns"><button class="btn ghost" id="updLater">나중에</button><button class="btn" id="updGo">지금 업데이트</button></div></div></div>
 <div class="overlay center" id="uiModal"><div class="modal"><div class="md-msg" id="mdMsg"></div><input id="mdInput" class="field" style="display:none" autocomplete="off"><div class="md-btns"><button class="btn ghost" id="mdCancel">취소</button><button class="btn" id="mdOk">확인</button></div></div></div>
 <div id="toast"></div>
 
@@ -1069,18 +1077,43 @@ function onVis(){
 document.addEventListener('visibilitychange', onVis);
 window.addEventListener('appvis', onVis);
 
-/* 새 버전 알림 (안드로이드 앱) */
-let updChecked = false;
-async function checkUpdate(){
-  if (!IN_APP || updChecked) return; updChecked = true;
+/* 새 버전 알림 (안드로이드 앱) — TH박스처럼: 알림 창 → 앱 안에서 내려받기 → 설치 */
+let updLast = 0, updInfo = null, updBusy = false;
+async function checkUpdate(force){
+  if (!IN_APP || (!force && Date.now() - updLast < 3600e3)) return; updLast = Date.now();
   let cur = 0; try { cur = Number(window.NoltalkApp?.versionCode?.() || 0); } catch {}
   try {
-    const r = await fetch('https://api.github.com/repos/thkim3589-web/noltalk/releases/latest'); if (!r.ok) return;
+    const r = await fetch('https://api.github.com/repos/thkim3589-web/noltalk/releases/latest', { cache:'no-store' }); if (!r.ok) return;
     const j = await r.json(), m = /빌드 (\d+)/.exec(j.name || '');
-    if (m && Number(m[1]) > cur) $('#updBanner').style.display = 'flex';
+    if (!m || Number(m[1]) <= cur) { $('#updBanner').style.display = 'none'; return; }
+    const notes = (j.body || '').split('\n').map(x => x.replace(/^[-*•\s]+/, '').trim()).filter(x => x && !/noltalk\.apk/.test(x)).slice(0, 6);
+    updInfo = { code: Number(m[1]), ver: '1.0.' + m[1], cur, curVer: window.NoltalkApp?.versionName?.() || ('1.0.' + cur), notes };
+    $('#updBanner').style.display = 'flex';
+    let seen = 0; try { seen = Number(localStorage.getItem('updSeen') || 0); } catch {}
+    if (seen !== updInfo.code) showUpdModal();   // 새 버전마다 한 번은 창으로 알려요 (나중에 → 위 띠로 남음)
   } catch {}
 }
-$('#updBtn').onclick = () => { location.href = APK_URL; };
+function showUpdModal(){
+  if (!updInfo) return; const u = updInfo;
+  $('#updVer').textContent = `${u.curVer} → ${u.ver}`;
+  $('#updNotes').innerHTML = u.notes.length ? u.notes.map(n => `<li>${esc(n)}</li>`).join('') : '<li>더 좋아졌어요</li>';
+  updUI(updBusy ? 'progress' : 'ready', 0);
+  $('#updModal').classList.add('show');
+}
+function updUI(state, pct){
+  const msg = { ready:'', perm:'설정 화면에서 “이 출처 허용”을 켜고 돌아와 주세요', denied:'설치 허용이 꺼져 있어요. 다시 눌러 허용해 주세요', progress:`내려받는 중… ${pct}%`, install:'설치 화면에서 “업데이트”를 눌러주세요', fail:'내려받지 못했어요. 다시 눌러 주세요' }[state] || '';
+  $('#updState').textContent = msg; $('#updBar').style.display = state === 'progress' ? '' : 'none'; $('#updBar').firstElementChild.style.width = pct + '%';
+  $('#updGo').disabled = state === 'progress'; $('#updGo').textContent = state === 'install' ? '다시 설치' : state === 'fail' || state === 'denied' ? '다시 시도' : '지금 업데이트';
+}
+window.onApkState = (state, pct) => { updBusy = state === 'progress' && pct < 100; updUI(state, pct); };
+$('#updGo').onclick = () => {
+  if (!updInfo) return;
+  if (typeof window.NoltalkApp?.installUpdate === 'function') { updBusy = true; updUI('progress', 0); NoltalkApp.installUpdate(APK_URL); }
+  else { location.href = APK_URL; updUI('ready', 0); toast('다운로드가 끝나면 알림을 눌러 설치하세요 (이번 한 번만 이렇게 해요)'); }   // 이 기능이 없는 옛 앱
+};
+$('#updLater').onclick = () => { try { localStorage.setItem('updSeen', String(updInfo?.code || 0)); } catch {} $('#updModal').classList.remove('show'); };
+$('#updBtn').onclick = () => showUpdModal();
+window.addEventListener('appvis', () => { if (window.__appVisible && me) checkUpdate(); });
 window.openRoomFromNotif = id => { if (me && /^[A-Za-z0-9]+$/.test(id)) enterRoom(id); };
 function openHome(){
   show('home');
@@ -5766,7 +5799,7 @@ window.noltalkBack = () => {
 };
 if ('serviceWorker' in navigator && !navigator.userAgent.includes('NoltalkApp')) navigator.serviceWorker.register('sw.js').catch(() => {});
 // 새 버전 자동 적용: 서버의 BUILD 값이 다르면 캐시를 우회해서 다시 불러와요
-const BUILD = 'b20261021e';
+const BUILD = 'b20261229a';
 async function checkWebUpdate(){
   try {
     const t = await (await fetch(`./index.html?_=${Date.now()}`, { cache:'no-store' })).text();

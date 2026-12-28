@@ -5,7 +5,15 @@ import android.app.Activity;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
+import android.app.DownloadManager;
 import android.app.PendingIntent;
+import android.database.Cursor;
+import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.Settings;
+import java.io.File;
+import androidx.core.content.FileProvider;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.os.Build;
@@ -121,10 +129,64 @@ public class MainActivity extends Activity {
         if (web != null) web.evaluateJavascript("window.__appVisible=" + v + ";window.dispatchEvent(new Event('appvis'))", null);
     }
 
+    /* ===== 앱 안에서 새 버전 받기 (TH박스 방식): 내려받기 → 설치 화면 ===== */
+    private String pendingApk = null;
+    private long dlId = -1;
+    private final Handler h = new Handler(Looper.getMainLooper());
+    private void apkState(String state, int pct) {
+        if (web != null) web.evaluateJavascript("window.onApkState && onApkState('" + state + "'," + pct + ")", null);
+    }
+    private boolean canInstall() {
+        return Build.VERSION.SDK_INT < 26 || getPackageManager().canRequestPackageInstalls();
+    }
+    private File apkFile() { return new File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "noltalk-update.apk"); }
+    private void startApkUpdate(String url) {
+        if (!canInstall()) {   // "이 출처 허용" 설정을 먼저 켜야 해요 → 돌아오면 이어서 진행
+            pendingApk = url; apkState("perm", 0);
+            try { startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName()))); }
+            catch (Exception e) { pendingApk = null; apkState("fail", 0); }
+            return;
+        }
+        try {
+            File f = apkFile(); if (f.exists()) f.delete();
+            DownloadManager dm = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
+            DownloadManager.Request r = new DownloadManager.Request(Uri.parse(url))
+                .setTitle("놀톡 업데이트").setDescription("새 버전을 받는 중이에요")
+                .setMimeType("application/vnd.android.package-archive")
+                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
+                .setDestinationUri(Uri.fromFile(f));
+            dlId = dm.enqueue(r); apkState("progress", 0);
+            h.postDelayed(this::pollApk, 400);
+        } catch (Exception e) { apkState("fail", 0); }
+    }
+    private void pollApk() {
+        if (dlId < 0) return;
+        DownloadManager dm = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
+        try (Cursor c = dm.query(new DownloadManager.Query().setFilterById(dlId))) {
+            if (c == null || !c.moveToFirst()) { dlId = -1; apkState("fail", 0); return; }
+            int st = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS));
+            long done = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR));
+            long total = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES));
+            if (st == DownloadManager.STATUS_SUCCESSFUL) { dlId = -1; apkState("progress", 100); openInstaller(); return; }
+            if (st == DownloadManager.STATUS_FAILED) { dlId = -1; apkState("fail", 0); return; }
+            apkState("progress", total > 0 ? (int) (done * 100 / total) : 0);
+        } catch (Exception e) { dlId = -1; apkState("fail", 0); return; }
+        h.postDelayed(this::pollApk, 400);
+    }
+    private void openInstaller() {
+        try {
+            Uri u = FileProvider.getUriForFile(this, getPackageName() + ".files", apkFile());
+            Intent i = new Intent(Intent.ACTION_VIEW).setDataAndType(u, "application/vnd.android.package-archive")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i); apkState("install", 100);
+        } catch (Exception e) { apkState("fail", 0); }
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
         tellVisibility(true);
+        if (pendingApk != null) { String u = pendingApk; pendingApk = null; if (canInstall()) startApkUpdate(u); else apkState("denied", 0); }
         try { ((NotificationManager) getSystemService(NOTIFICATION_SERVICE)).cancelAll(); } catch (Exception ignored) {}
     }
 
@@ -188,6 +250,18 @@ public class MainActivity extends Activity {
                 PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
                 return Build.VERSION.SDK_INT >= 28 ? (int) pi.getLongVersionCode() : pi.versionCode;
             } catch (Exception e) { return 0; }
+        }
+
+        @JavascriptInterface
+        public String versionName() {
+            try { return getPackageManager().getPackageInfo(getPackageName(), 0).versionName; } catch (Exception e) { return ""; }
+        }
+
+        // 웹에서 NoltalkApp.installUpdate(APK 주소) → 앱 안에서 내려받고 설치 화면 열기
+        @JavascriptInterface
+        public void installUpdate(String url) {
+            if (url == null || !url.startsWith("https://github.com/thkim3589-web/noltalk/")) return;
+            runOnUiThread(() -> startApkUpdate(url));
         }
 
         @JavascriptInterface
